@@ -6,6 +6,12 @@
 
   Open Drizzle Studio web application
 
+- `npx skills@latest add mattpocock/skills`
+
+  Install or update the specified skills package
+
+  Latest 1.9.1
+
 ## Codex Context window customization
 
 `~/.codex/config.toml`
