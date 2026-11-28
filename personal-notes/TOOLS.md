@@ -10,7 +10,7 @@
 
   Install or update the specified skills package
 
-  Latest 1.9.1
+  Latest 1.9.1. Source: <https://www.aihero.dev/skills>
 
 ## Codex Context window customization
 
