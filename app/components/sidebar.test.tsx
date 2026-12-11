@@ -177,6 +177,14 @@ it.each([UserRole.Student, UserRole.Instructor, UserRole.Admin, null])(
       a.textContent,
     ]);
     expect(links).toEqual(desktopLinks.slice(1)); // Desktop brand is outside shared content.
+    const dashboard = dialog().querySelector('a[href="/dashboard"]');
+    if (role === UserRole.Student || role === UserRole.Instructor)
+      expect(dashboard?.textContent).toBe("Dashboard");
+    else expect(dashboard).toBeNull();
+    const myCourses = dialog().querySelector('a[href="/instructor"]');
+    if (role === UserRole.Instructor)
+      expect(myCourses?.textContent).toBe("My Courses");
+    else expect(myCourses).toBeNull();
     const notifications = dialog().querySelector('a[href="/notifications"]');
     if (role) expect(notifications?.textContent).toBe("Notifications3");
     else expect(notifications).toBeNull();
@@ -186,6 +194,24 @@ it.each([UserRole.Student, UserRole.Instructor, UserRole.Admin, null])(
     else expect(inbox).toBeNull();
   }
 );
+
+it("marks the current instructor destination on desktop and mobile", async () => {
+  await mount(UserRole.Instructor);
+  const desktopNav = container.querySelector("aside nav")!;
+  const activeLink = 'a[aria-current="page"]';
+
+  await click(desktopNav.querySelector<HTMLElement>('a[href="/dashboard"]')!);
+  expect(router.state.location.pathname).toBe("/dashboard");
+  expect(desktopNav.querySelector(activeLink)?.textContent).toBe("Dashboard");
+  await open();
+  expect(dialog().querySelector(activeLink)?.textContent).toBe("Dashboard");
+
+  await click(dialog().querySelector<HTMLElement>('a[href="/instructor"]')!);
+  expect(router.state.location.pathname).toBe("/instructor");
+  expect(desktopNav.querySelector(activeLink)?.textContent).toBe("My Courses");
+  await open();
+  expect(dialog().querySelector(activeLink)?.textContent).toBe("My Courses");
+});
 
 it("shows students only Notifications, instructors both inboxes, and numeric badges that disappear at zero", async () => {
   await mount(UserRole.Student);
