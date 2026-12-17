@@ -24,6 +24,32 @@ For rest of questions, yes.
 
 ---
 
+Besides those features we talked about in the analytics on instructor's courses, I also want to include the following points:
+
+- How much they're earning on the platform
+- Lesson drop-off points
+
+---
+
+For Q1, it should show what instructors are owed or have received.
+
+For Q2, yes.
+
+---
+
+Sorry before I answer those questions you just raised, I want to clarify one thing: in question one, you said "show what instructors are owed or have received". I didn't notice the word "owed" before. So in your later questions like Q3 and Q4, you both talked about owed. But how can an instructor owe money on this platform? They are typically the ones receiving payments, not making them.
+
+---
+
+For Q8, this Cadence is a learning project on AI. It doesn't need to have a real access to financial transactions or actual payments. What we need to do is simulate the financial data for instructors, showing what they are owed or have received based on the platform's internal calculations. Probably we need to create a mock data generator for this purpose so there will be enough data to display on the dashboard.
+
+---
+
+Mostly. Still have some details to ask:
+
+- Since we add new items on analytics, do you have a plan to show them with proper UIs?
+- For payments, does the current data structure support the analytics we want to show? Do you need to create new fields or tables to store the simulated financial data?
+
 ## Issues
 
-Instructors don't have dashboard side menu. I think this is absent from the original repo since I saw the video either doesn't show it.
+**done** Instructors don't have dashboard side menu. I think this is absent from the original repo since I saw the video either doesn't show it.
