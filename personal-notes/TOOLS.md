@@ -10,7 +10,11 @@
 
   Install or update the specified skills package
 
-  Latest 1.9.1. Source: <https://www.aihero.dev/skills>
+  Latest 1.11.0. Source: <https://www.aihero.dev/skills>
+
+- `npx skills update -g`
+
+  Update all globally installed skills packages to their latest versions
 
 ## Codex Context window customization
 
