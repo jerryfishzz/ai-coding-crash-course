@@ -44,7 +44,7 @@ export function getEnrollmentCountForCourse(courseId: number) {
   return result?.count ?? 0;
 }
 
-export function getPublishedCourseEnrollments(instructorId: number) {
+export function getPublishedCourseEnrollmentCounts(instructorId: number) {
   return db
     .select({
       courseId: courses.id,

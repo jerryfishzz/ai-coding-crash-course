@@ -58,6 +58,14 @@ function renderDashboard(loaderData: Awaited<ReturnType<typeof loader>>) {
   );
 }
 
+function addUser(name: string, role: UserRole) {
+  return testDb
+    .insert(users)
+    .values({ name, email: `${name.toLowerCase()}@example.com`, role })
+    .returning()
+    .get();
+}
+
 function addCourse(
   title: string,
   instructorId: number,
@@ -79,15 +87,7 @@ function addCourse(
 
 it("shows each instructor only their published courses, even when learning from another instructor", async () => {
   const { instructor, course } = base;
-  const other = testDb
-    .insert(users)
-    .values({
-      name: "Other instructor",
-      email: "other@example.com",
-      role: UserRole.Instructor,
-    })
-    .returning()
-    .get();
+  const other = addUser("Morgan", UserRole.Instructor);
   const otherCourse = addCourse("Design", other.id);
   addCourse("Draft", instructor.id, CourseStatus.Draft);
   addCourse("Archived", instructor.id, CourseStatus.Archived);
@@ -110,15 +110,7 @@ it("shows each instructor only their published courses, even when learning from 
 
 it("counts distinct current learners per course, including those who completed it", async () => {
   const { user, instructor, course } = base;
-  const graduate = testDb
-    .insert(users)
-    .values({
-      name: "Graduate",
-      email: "grad@example.com",
-      role: UserRole.Student,
-    })
-    .returning()
-    .get();
+  const graduate = addUser("Graduate", UserRole.Student);
   testDb
     .insert(enrollments)
     .values([
@@ -134,6 +126,13 @@ it("counts distinct current learners per course, including those who completed i
   unenrollUser(user.id, course.id);
   expect((await loadDashboard(instructor.id)).courseAnalytics).toMatchObject([
     { courseId: course.id, enrollmentCount: 1 },
+  ]);
+  expect(await loadDashboard(user.id)).toEqual({
+    inProgressCourses: [],
+    completedCourses: [],
+  });
+  expect((await loadDashboard(graduate.id)).completedCourses).toMatchObject([
+    { courseId: course.id },
   ]);
 });
 
@@ -163,11 +162,7 @@ it("keeps the sign-in prompt for signed-out visitors", async () => {
 it.each([UserRole.Student, UserRole.Admin])(
   "returns only personal learning data for the %s role",
   async (role) => {
-    const account = testDb
-      .insert(users)
-      .values({ name: role, email: `${role}@example.com`, role })
-      .returning()
-      .get();
+    const account = addUser(role, role);
     testDb
       .insert(enrollments)
       .values({ userId: account.id, courseId: base.course.id })
@@ -181,7 +176,7 @@ it.each([UserRole.Student, UserRole.Admin])(
       completedCourses: [],
     });
     const page = renderDashboard(dashboard);
-    expect(page.textContent).toContain("In Progress");
+    expect(page.querySelector("h2")?.textContent).toBe("In Progress");
     expect(page.textContent).toContain("Test Course");
     expect(page.textContent).not.toContain("Course analytics");
     expect(page.textContent).not.toContain("My learning");
@@ -223,15 +218,7 @@ it("shows enrollment counts and roster links before an empty My learning section
 
 it("links to My Courses and keeps learning actions reachable without published courses", async () => {
   const { instructor, course } = base;
-  const viewer = testDb
-    .insert(users)
-    .values({
-      name: "New instructor",
-      email: "new@example.com",
-      role: UserRole.Instructor,
-    })
-    .returning()
-    .get();
+  const viewer = addUser("Alex", UserRole.Instructor);
   const module = testDb
     .insert(modules)
     .values({ courseId: course.id, title: "Introduction", position: 1 })
