@@ -1,12 +1,35 @@
 import { Link } from "react-router";
 import type { Route } from "./+types/dashboard";
-import { getUserEnrolledCourses } from "~/services/enrollmentService";
-import { calculateProgress, getCompletedLessonCount, getTotalLessonCount, getNextIncompleteLesson } from "~/services/progressService";
+import { UserRole } from "~/db/schema";
+import {
+  getPublishedCourseEnrollments,
+  getUserEnrolledCourses,
+} from "~/services/enrollmentService";
+import { getUserById } from "~/services/userService";
+import {
+  calculateProgress,
+  getCompletedLessonCount,
+  getTotalLessonCount,
+  getNextIncompleteLesson,
+} from "~/services/progressService";
 import { getCurrentUserId } from "~/lib/session";
-import { Card, CardContent, CardFooter, CardHeader } from "~/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardFooter,
+  CardHeader,
+} from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
-import { AlertTriangle, BookOpen, CheckCircle2, GraduationCap, PlayCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowDown,
+  BookOpen,
+  CheckCircle2,
+  ChevronRight,
+  GraduationCap,
+  PlayCircle,
+} from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
 
@@ -59,7 +82,14 @@ export async function loader({ request }: Route.LoaderArgs) {
   const completedCourses = coursesWithProgress.filter((c) => c.isCompleted);
   const inProgressCourses = coursesWithProgress.filter((c) => !c.isCompleted);
 
-  return { inProgressCourses, completedCourses };
+  const user = getUserById(currentUserId);
+  return {
+    inProgressCourses,
+    completedCourses,
+    ...(user?.role === UserRole.Instructor
+      ? { courseAnalytics: getPublishedCourseEnrollments(user.id) }
+      : {}),
+  };
 }
 
 function DashboardCardSkeleton() {
@@ -101,8 +131,106 @@ export function HydrateFallback() {
   );
 }
 
-export default function Dashboard({ loaderData }: Route.ComponentProps) {
-  const { inProgressCourses, completedCourses } = loaderData;
+function EmptySection({
+  message,
+  to,
+  action,
+}: {
+  message: string;
+  to: string;
+  action: string;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4">
+      <p className="text-sm text-muted-foreground">{message}</p>
+      <Button variant="outline" asChild>
+        <Link to={to}>{action}</Link>
+      </Button>
+    </div>
+  );
+}
+
+function CourseAnalytics({
+  courses,
+}: {
+  courses: ReturnType<typeof getPublishedCourseEnrollments>;
+}) {
+  return (
+    <section className="@container mb-10" aria-labelledby="analytics-heading">
+      <h2 id="analytics-heading" className="mb-4 text-xl font-semibold">
+        Course analytics
+      </h2>
+      {courses.length === 0 ? (
+        <EmptySection
+          message="No published courses yet"
+          to="/instructor"
+          action="My Courses"
+        />
+      ) : (
+        <div className="overflow-hidden rounded-xl border bg-card shadow-sm">
+          <table
+            className="block w-full text-left text-sm @xl:table"
+            aria-labelledby="analytics-heading"
+          >
+            <thead className="hidden border-b bg-muted/50 text-muted-foreground @xl:table-header-group">
+              <tr>
+                <th scope="col" className="px-5 py-3 font-medium">
+                  Course
+                </th>
+                <th
+                  scope="col"
+                  className="px-5 py-3 text-right font-medium whitespace-nowrap"
+                >
+                  Current enrollments
+                </th>
+                <th scope="col" className="sr-only">
+                  Roster
+                </th>
+              </tr>
+            </thead>
+            <tbody className="block divide-y @xl:table-row-group">
+              {courses.map(({ courseId, title, enrollmentCount }) => (
+                <tr
+                  key={courseId}
+                  className="grid grid-cols-[1fr_auto] items-center gap-x-3 px-4 pt-4 pb-2 @xl:table-row"
+                >
+                  <th
+                    scope="row"
+                    className="col-span-2 font-medium wrap-anywhere @xl:px-5 @xl:py-4"
+                  >
+                    {title}
+                  </th>
+                  <td className="tabular-nums @xl:px-5 @xl:text-right">
+                    {enrollmentCount}
+                    <span className="text-muted-foreground @xl:hidden">
+                      {" "}
+                      enrolled
+                    </span>
+                  </td>
+                  <td className="text-right @xl:px-5">
+                    <Link
+                      to={`/instructor/${courseId}?tab=students`}
+                      aria-label={`View students for ${title}`}
+                      className="inline-flex min-h-10 items-center gap-1 font-medium whitespace-nowrap underline-offset-4 hover:underline"
+                    >
+                      View students
+                      <ChevronRight className="size-4" />
+                    </Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export default function Dashboard({
+  loaderData,
+}: Pick<Route.ComponentProps, "loaderData">) {
+  const { inProgressCourses, completedCourses, courseAnalytics } = loaderData;
   const totalCourses = inProgressCourses.length + completedCourses.length;
 
   return (
@@ -116,14 +244,54 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
         <span className="text-foreground">Dashboard</span>
       </nav>
 
-      <div className="mb-8">
+      <header
+        className={
+          courseAnalytics
+            ? "mb-8 flex flex-wrap items-center justify-between gap-3"
+            : "mb-8"
+        }
+      >
         <h1 className="text-3xl font-bold">My Dashboard</h1>
-        <p className="mt-1 text-muted-foreground">
-          Track your learning progress
-        </p>
-      </div>
+        {courseAnalytics && totalCourses > 0 && (
+          <Button variant="outline" asChild>
+            <a href="#my-learning">
+              Go to My learning
+              <ArrowDown />
+            </a>
+          </Button>
+        )}
+        {!courseAnalytics && (
+          <p className="mt-1 text-muted-foreground">
+            Track your learning progress
+          </p>
+        )}
+      </header>
 
-      {totalCourses === 0 ? (
+      {courseAnalytics && <CourseAnalytics courses={courseAnalytics} />}
+      <LearningCourses loaderData={loaderData} />
+    </div>
+  );
+}
+
+function LearningCourses({
+  loaderData,
+}: Pick<Route.ComponentProps, "loaderData">) {
+  const { inProgressCourses, completedCourses, courseAnalytics } = loaderData;
+  const totalCourses = inProgressCourses.length + completedCourses.length;
+  const Heading = courseAnalytics ? "h3" : "h2";
+
+  return (
+    <section id="my-learning" className="scroll-mt-6" tabIndex={-1}>
+      {courseAnalytics && (
+        <h2 className="mb-4 text-xl font-semibold">My learning</h2>
+      )}
+      {totalCourses === 0 && courseAnalytics ? (
+        <EmptySection
+          message="No enrolled courses"
+          to="/courses"
+          action="Browse Courses"
+        />
+      ) : totalCourses === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <GraduationCap className="mb-4 size-12 text-muted-foreground/50" />
           <h2 className="text-lg font-medium">No enrolled courses</h2>
@@ -139,11 +307,19 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
           {/* In Progress Courses */}
           {inProgressCourses.length > 0 && (
             <section>
-              <h2 className="mb-4 text-xl font-semibold">In Progress</h2>
+              <Heading className="mb-4 text-lg font-semibold">
+                In Progress
+              </Heading>
               <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
                 {inProgressCourses.map((course) => (
-                  <Card key={course.enrollmentId} className="flex flex-col overflow-hidden pt-0">
-                    <Link to={`/courses/${course.courseSlug}`} className="aspect-video overflow-hidden">
+                  <Card
+                    key={course.enrollmentId}
+                    className="flex flex-col overflow-hidden pt-0"
+                  >
+                    <Link
+                      to={`/courses/${course.courseSlug}`}
+                      className="aspect-video overflow-hidden"
+                    >
                       <CourseImage
                         src={course.coverImageUrl}
                         alt={course.courseTitle}
@@ -208,11 +384,19 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
           {/* Completed Courses */}
           {completedCourses.length > 0 && (
             <section>
-              <h2 className="mb-4 text-xl font-semibold">Completed</h2>
+              <Heading className="mb-4 text-lg font-semibold">
+                Completed
+              </Heading>
               <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
                 {completedCourses.map((course) => (
-                  <Card key={course.enrollmentId} className="flex flex-col overflow-hidden pt-0">
-                    <Link to={`/courses/${course.courseSlug}`} className="relative aspect-video overflow-hidden">
+                  <Card
+                    key={course.enrollmentId}
+                    className="flex flex-col overflow-hidden pt-0"
+                  >
+                    <Link
+                      to={`/courses/${course.courseSlug}`}
+                      className="relative aspect-video overflow-hidden"
+                    >
                       <CourseImage
                         src={course.coverImageUrl}
                         alt={course.courseTitle}
@@ -236,9 +420,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
                     <CardContent className="flex-1">
                       <div className="flex items-center gap-2 text-sm text-green-600">
                         <CheckCircle2 className="size-4" />
-                        <span>
-                          Completed — {course.totalLessons} lessons
-                        </span>
+                        <span>Completed — {course.totalLessons} lessons</span>
                       </div>
                     </CardContent>
                     <CardFooter>
@@ -259,7 +441,7 @@ export default function Dashboard({ loaderData }: Route.ComponentProps) {
           )}
         </div>
       )}
-    </div>
+    </section>
   );
 }
 

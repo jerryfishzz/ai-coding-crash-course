@@ -1,8 +1,9 @@
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and, countDistinct, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   enrollments,
   courses,
+  CourseStatus,
   modules,
   lessons,
   lessonProgress,
@@ -41,6 +42,29 @@ export function getEnrollmentCountForCourse(courseId: number) {
     .get();
 
   return result?.count ?? 0;
+}
+
+export function getPublishedCourseEnrollments(instructorId: number) {
+  return db
+    .select({
+      courseId: courses.id,
+      title: courses.title,
+      enrollmentCount: countDistinct(enrollments.userId),
+    })
+    .from(courses)
+    .leftJoin(enrollments, eq(enrollments.courseId, courses.id))
+    .where(
+      and(
+        eq(courses.instructorId, instructorId),
+        eq(courses.status, CourseStatus.Published)
+      )
+    )
+    .groupBy(courses.id)
+    .all()
+    .sort(
+      (a, b) =>
+        b.enrollmentCount - a.enrollmentCount || a.title.localeCompare(b.title)
+    );
 }
 
 export function findEnrollment(userId: number, courseId: number) {
