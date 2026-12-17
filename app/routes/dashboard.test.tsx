@@ -1,4 +1,7 @@
+// @vitest-environment jsdom
 import { JSDOM } from "jsdom";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, RouterContextProvider } from "react-router";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
@@ -6,6 +9,8 @@ import {
   courses,
   CourseStatus,
   enrollments,
+  lessonProgress,
+  LessonProgressStatus,
   lessons,
   modules,
   UserRole,
@@ -13,6 +18,7 @@ import {
 } from "~/db/schema";
 import { setCurrentUserId } from "~/lib/session";
 import { unenrollUser } from "~/services/enrollmentService";
+import { markLessonComplete } from "~/services/progressService";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import Dashboard, { loader } from "./dashboard";
 
@@ -85,12 +91,153 @@ function addCourse(
     .get();
 }
 
+function addLesson(courseId: number, modulePosition = 1) {
+  const module = testDb
+    .insert(modules)
+    .values({ courseId, title: "Module", position: modulePosition })
+    .returning()
+    .get();
+  return testDb
+    .insert(lessons)
+    .values({ moduleId: module.id, title: "Lesson", position: 1 })
+    .returning()
+    .get();
+}
+
+it("counts each learner who completed every current lesson once", async () => {
+  const { instructor, user, course } = base;
+  const graduate = addUser("Graduate", UserRole.Student);
+  const first = addLesson(course.id);
+  const second = addLesson(course.id, 2);
+  testDb
+    .insert(enrollments)
+    .values([
+      { userId: user.id, courseId: course.id },
+      { userId: graduate.id, courseId: course.id },
+      { userId: graduate.id, courseId: course.id },
+    ])
+    .run();
+  const { Completed, InProgress } = LessonProgressStatus;
+  testDb
+    .insert(lessonProgress)
+    .values([
+      { userId: user.id, lessonId: first.id, status: Completed },
+      { userId: user.id, lessonId: first.id, status: Completed },
+      { userId: user.id, lessonId: second.id, status: InProgress },
+      { userId: graduate.id, lessonId: first.id, status: Completed },
+      { userId: graduate.id, lessonId: second.id, status: Completed },
+    ])
+    .run();
+
+  expect((await loadDashboard(instructor.id)).courseAnalytics).toMatchObject([
+    {
+      courseId: course.id,
+      enrollmentCount: 2,
+      completedLearnerCount: 1,
+      completionRate: 0.5,
+    },
+  ]);
+});
+
+it("updates the displayed completion figures as the curriculum and cohort change", async () => {
+  const { instructor, user, course } = base;
+  const peer = addUser("Peer", UserRole.Student);
+  const first = addLesson(course.id);
+  testDb
+    .insert(enrollments)
+    .values([
+      { userId: user.id, courseId: course.id, completedAt: "2026-10-01" },
+      { userId: peer.id, courseId: course.id },
+    ])
+    .run();
+  markLessonComplete(user.id, first.id);
+
+  async function figures() {
+    const page = renderDashboard(await loadDashboard(instructor.id));
+    const row = page.querySelector("tbody tr");
+    assert(row);
+    return [...row.querySelectorAll("td")]
+      .slice(0, 3)
+      .map((cell) => cell.textContent);
+  }
+
+  expect(await figures()).toEqual([
+    "Current enrollments 2",
+    "Completed all lessons 1",
+    "Completion rate 50%",
+  ]);
+  const next = addLesson(course.id, 2);
+  expect(await figures()).toEqual([
+    "Current enrollments 2",
+    "Completed all lessons 0",
+    "Completion rate 0%",
+  ]);
+  markLessonComplete(user.id, next.id);
+  expect(await figures()).toEqual([
+    "Current enrollments 2",
+    "Completed all lessons 1",
+    "Completion rate 50%",
+  ]);
+  unenrollUser(user.id, course.id);
+  expect(await figures()).toEqual([
+    "Current enrollments 1",
+    "Completed all lessons 0",
+    "Completion rate 0%",
+  ]);
+});
+
+it("explains unavailable rates, checking for lessons before enrollments", async () => {
+  const { instructor, course, user } = base;
+  const empty = addCourse("Empty", instructor.id);
+  const unstarted = addCourse("Unstarted", instructor.id);
+  addLesson(unstarted.id);
+  testDb
+    .insert(enrollments)
+    .values({ userId: user.id, courseId: course.id })
+    .run();
+
+  const dashboard = await loadDashboard(instructor.id);
+  expect(dashboard.courseAnalytics).toMatchObject([
+    {
+      courseId: course.id,
+      enrollmentCount: 1,
+      completedLearnerCount: 0,
+      completionRate: null,
+    },
+    {
+      courseId: empty.id,
+      enrollmentCount: 0,
+      completedLearnerCount: 0,
+      completionRate: null,
+    },
+    {
+      courseId: unstarted.id,
+      enrollmentCount: 0,
+      completedLearnerCount: 0,
+      completionRate: null,
+    },
+  ]);
+  const rows = renderDashboard(dashboard).querySelectorAll("tbody tr");
+  expect(rows[0].textContent).toContain("No lessons yet");
+  expect(rows[1].textContent).toContain("No lessons yet");
+  expect(rows[2].textContent).toContain("No learners enrolled");
+});
+
 it("shows each instructor only their published courses, even when learning from another instructor", async () => {
   const { instructor, course } = base;
   const other = addUser("Morgan", UserRole.Instructor);
   const otherCourse = addCourse("Design", other.id);
-  addCourse("Draft", instructor.id, CourseStatus.Draft);
-  addCourse("Archived", instructor.id, CourseStatus.Archived);
+  const draft = addCourse("Draft", instructor.id, CourseStatus.Draft);
+  const archived = addCourse("Archived", instructor.id, CourseStatus.Archived);
+  const learner = base.user;
+  for (const { id } of [course, draft, archived, otherCourse]) {
+    testDb
+      .insert(enrollments)
+      .values({ userId: learner.id, courseId: id })
+      .run();
+    const lesson = addLesson(id);
+    if (id !== course.id) markLessonComplete(learner.id, lesson.id);
+  }
   testDb
     .insert(enrollments)
     .values({ userId: instructor.id, courseId: otherCourse.id })
@@ -98,13 +245,27 @@ it("shows each instructor only their published courses, even when learning from 
 
   const dashboard = await loadDashboard(instructor.id);
   expect(dashboard.courseAnalytics).toEqual([
-    { courseId: course.id, title: "Test Course", enrollmentCount: 0 },
+    {
+      courseId: course.id,
+      title: "Test Course",
+      enrollmentCount: 1,
+      lessonCount: 1,
+      completedLearnerCount: 0,
+      completionRate: 0,
+    },
   ]);
   expect(dashboard.inProgressCourses).toMatchObject([
     { courseId: otherCourse.id, courseTitle: "Design" },
   ]);
   expect((await loadDashboard(other.id)).courseAnalytics).toEqual([
-    { courseId: otherCourse.id, title: "Design", enrollmentCount: 1 },
+    {
+      courseId: otherCourse.id,
+      title: "Design",
+      enrollmentCount: 2,
+      lessonCount: 1,
+      completedLearnerCount: 1,
+      completionRate: 0.5,
+    },
   ]);
 });
 
@@ -150,6 +311,88 @@ it("lists the largest enrollments first and breaks ties alphabetically", async (
     { title: "algorithms", enrollmentCount: 0 },
     { title: "Test Course", enrollmentCount: 0 },
   ]);
+});
+
+it("switches from most enrollments to lowest completion rate with unavailable rates last and back", async () => {
+  const { instructor, course, user } = base;
+  const peer = addUser("Peer", UserRole.Student);
+  const art = addCourse("Art", instructor.id);
+  const writing = addCourse("Writing", instructor.id);
+  const design = addCourse("Design", instructor.id);
+  const noLessons = addCourse("Visual design", instructor.id);
+  const noLearners = addCourse("Basics", instructor.id);
+  addLesson(art.id);
+  addLesson(writing.id);
+  addLesson(noLearners.id);
+  testDb
+    .insert(enrollments)
+    .values([
+      { courseId: course.id, userId: user.id },
+      { courseId: course.id, userId: peer.id },
+      { courseId: art.id, userId: user.id },
+      { courseId: writing.id, userId: user.id },
+      { courseId: writing.id, userId: peer.id },
+      { courseId: design.id, userId: user.id },
+      { courseId: noLessons.id, userId: peer.id },
+    ])
+    .run();
+  markLessonComplete(user.id, addLesson(course.id).id);
+  markLessonComplete(user.id, addLesson(design.id).id);
+
+  const dashboard = await loadDashboard(instructor.id);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await act(() =>
+      root.render(
+        <MemoryRouter>
+          <Dashboard loaderData={dashboard} />
+        </MemoryRouter>
+      )
+    );
+    const sort = container.querySelector("select");
+    assert(sort);
+    const titles = () =>
+      [...container.querySelectorAll("tbody th")].map(
+        (cell) => cell.textContent
+      );
+    const byEnrollment = [
+      "Test Course",
+      "Writing",
+      "Art",
+      "Design",
+      "Visual design",
+      "Basics",
+    ];
+    expect(titles()).toEqual(byEnrollment);
+    expect(sort.selectedOptions[0].textContent).toBe("Most enrollments");
+
+    const selectOrder = async (label: string) => {
+      const option = [...sort.options].find(
+        (option) => option.textContent === label
+      );
+      assert(option);
+      await act(() => {
+        sort.value = option.value;
+        sort.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await selectOrder("Lowest completion rate");
+    expect(titles()).toEqual([
+      "Art",
+      "Writing",
+      "Test Course",
+      "Design",
+      "Basics",
+      "Visual design",
+    ]);
+    await selectOrder("Most enrollments");
+    expect(titles()).toEqual(byEnrollment);
+  } finally {
+    await act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });
 
 it("keeps the sign-in prompt for signed-out visitors", async () => {

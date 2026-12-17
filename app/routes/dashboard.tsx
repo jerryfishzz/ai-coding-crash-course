@@ -1,8 +1,9 @@
+import { useState } from "react";
 import { data, isRouteErrorResponse, Link } from "react-router";
 import type { Route } from "./+types/dashboard";
 import { UserRole } from "~/db/schema";
 import {
-  getPublishedCourseEnrollmentCounts,
+  getPublishedCourseAnalytics,
   getUserEnrolledCourses,
 } from "~/services/enrollmentService";
 import { getUserById } from "~/services/userService";
@@ -86,7 +87,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     inProgressCourses,
     completedCourses,
     ...(user?.role === UserRole.Instructor
-      ? { courseAnalytics: getPublishedCourseEnrollmentCounts(user.id) }
+      ? { courseAnalytics: getPublishedCourseAnalytics(user.id) }
       : {}),
   };
 }
@@ -149,16 +150,58 @@ function EmptySection({
   );
 }
 
-function CourseAnalytics({
-  courses,
-}: {
-  courses: ReturnType<typeof getPublishedCourseEnrollmentCounts>;
-}) {
+type CourseSummary = ReturnType<typeof getPublishedCourseAnalytics>[number];
+
+const courseMetrics = [
+  {
+    label: "Current enrollments",
+    value: (course: CourseSummary) => course.enrollmentCount,
+  },
+  {
+    label: "Completed all lessons",
+    value: (course: CourseSummary) => course.completedLearnerCount,
+  },
+  {
+    label: "Completion rate",
+    value: ({ lessonCount, completionRate }: CourseSummary) => {
+      if (lessonCount === 0) return "No lessons yet";
+      if (completionRate === null) return "No learners enrolled";
+      return `${Math.round(completionRate * 100)}%`;
+    },
+  },
+];
+
+function byCompletionRate(a: CourseSummary, b: CourseSummary) {
+  if (a.completionRate === b.completionRate)
+    return a.title.localeCompare(b.title);
+  return (a.completionRate ?? Infinity) - (b.completionRate ?? Infinity);
+}
+
+function CourseAnalytics({ courses }: { courses: CourseSummary[] }) {
+  const [sortBy, setSortBy] = useState("enrollments");
+  const sortedCourses =
+    sortBy === "completion" ? [...courses].sort(byCompletionRate) : courses;
+
   return (
     <section className="@container mb-10" aria-labelledby="analytics-heading">
-      <h2 id="analytics-heading" className="mb-4 text-xl font-semibold">
-        Course analytics
-      </h2>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <h2 id="analytics-heading" className="text-xl font-semibold">
+          Course analytics
+        </h2>
+        {courses.length > 0 && (
+          <label className="flex flex-wrap items-center gap-2 text-sm">
+            Sort by
+            <select
+              className="h-10 max-w-full rounded-md border border-input bg-background px-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              value={sortBy}
+              onChange={(event) => setSortBy(event.target.value)}
+            >
+              <option value="enrollments">Most enrollments</option>
+              <option value="completion">Lowest completion rate</option>
+            </select>
+          </label>
+        )}
+      </div>
       {courses.length === 0 ? (
         <EmptySection
           message="No published courses yet"
@@ -168,48 +211,55 @@ function CourseAnalytics({
       ) : (
         <div className="overflow-hidden rounded-xl border bg-card shadow-sm">
           <table
-            className="block w-full text-left text-sm @xl:table"
+            className="block w-full text-left text-sm @2xl:table"
             aria-labelledby="analytics-heading"
           >
-            <thead className="hidden border-b bg-muted/50 text-muted-foreground @xl:table-header-group">
+            <thead className="hidden border-b bg-muted/50 text-muted-foreground @2xl:table-header-group">
               <tr>
                 <th scope="col" className="px-5 py-3 font-medium">
                   Course
                 </th>
-                <th
-                  scope="col"
-                  className="px-5 py-3 text-right font-medium whitespace-nowrap"
-                >
-                  Current enrollments
-                </th>
+                {courseMetrics.map(({ label }) => (
+                  <th
+                    key={label}
+                    scope="col"
+                    className="px-3 py-3 text-right font-medium text-balance"
+                  >
+                    {label}
+                  </th>
+                ))}
                 <th scope="col" className="sr-only">
                   Roster
                 </th>
               </tr>
             </thead>
-            <tbody className="block divide-y @xl:table-row-group">
-              {courses.map(({ courseId, title, enrollmentCount }) => (
+            <tbody className="block divide-y @2xl:table-row-group">
+              {sortedCourses.map((course) => (
                 <tr
-                  key={courseId}
-                  className="grid grid-cols-[1fr_auto] items-center gap-x-3 px-4 pt-4 pb-2 @xl:table-row"
+                  key={course.courseId}
+                  className="grid gap-2 px-4 pt-4 pb-2 @2xl:table-row"
                 >
                   <th
                     scope="row"
-                    className="col-span-2 font-medium wrap-anywhere @xl:px-5 @xl:py-4"
+                    className="font-medium wrap-anywhere @2xl:px-5 @2xl:py-4"
                   >
-                    {title}
+                    {course.title}
                   </th>
-                  <td className="tabular-nums @xl:px-5 @xl:text-right">
-                    {enrollmentCount}
-                    <span className="text-muted-foreground @xl:hidden">
-                      {" "}
-                      enrolled
-                    </span>
-                  </td>
-                  <td className="text-right @xl:px-5">
+                  {courseMetrics.map(({ label, value }) => (
+                    <td
+                      key={label}
+                      className="flex justify-between gap-3 text-right tabular-nums @2xl:table-cell @2xl:px-3"
+                    >
+                      <span className="text-left text-muted-foreground @2xl:hidden">
+                        {label}
+                      </span>{" "}
+                      {value(course)}
+                    </td>
+                  ))}
+                  <td className="text-right @2xl:px-5">
                     <Link
-                      to={`/instructor/${courseId}?tab=students`}
-                      aria-label={`View students for ${title}`}
+                      to={`/instructor/${course.courseId}?tab=students`}
+                      aria-label={`View students for ${course.title}`}
                       className="inline-flex min-h-10 items-center gap-1 font-medium whitespace-nowrap underline-offset-4 hover:underline"
                     >
                       View students

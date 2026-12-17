@@ -1,4 +1,4 @@
-import { eq, and, countDistinct, sql } from "drizzle-orm";
+import { eq, and, count, countDistinct, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   enrollments,
@@ -44,23 +44,61 @@ export function getEnrollmentCountForCourse(courseId: number) {
   return result?.count ?? 0;
 }
 
-export function getPublishedCourseEnrollmentCounts(instructorId: number) {
-  return db
+export function getPublishedCourseAnalytics(instructorId: number) {
+  // Group by learner first so duplicate enrollments and progress rows cannot
+  // substitute for completing a missing lesson.
+  const progress = db
     .select({
       courseId: courses.id,
       title: courses.title,
-      enrollmentCount: countDistinct(enrollments.userId),
+      userId: enrollments.userId,
+      lessonCount: countDistinct(lessons.id).as("lesson_count"),
+      completedLessons: countDistinct(lessonProgress.lessonId).as(
+        "completed_lessons"
+      ),
     })
     .from(courses)
     .leftJoin(enrollments, eq(enrollments.courseId, courses.id))
+    .leftJoin(modules, eq(modules.courseId, courses.id))
+    .leftJoin(lessons, eq(lessons.moduleId, modules.id))
+    .leftJoin(
+      lessonProgress,
+      and(
+        eq(lessonProgress.userId, enrollments.userId),
+        eq(lessonProgress.lessonId, lessons.id),
+        eq(lessonProgress.status, LessonProgressStatus.Completed)
+      )
+    )
     .where(
       and(
         eq(courses.instructorId, instructorId),
         eq(courses.status, CourseStatus.Published)
       )
     )
-    .groupBy(courses.id)
+    .groupBy(courses.id, enrollments.userId)
+    .as("learner_progress");
+
+  return db
+    .select({
+      courseId: progress.courseId,
+      title: progress.title,
+      lessonCount: progress.lessonCount,
+      enrollmentCount: count(progress.userId),
+      completedLearnerCount: sql<number>`count(${progress.userId}) filter (
+        where ${progress.lessonCount} > 0
+          and ${progress.completedLessons} = ${progress.lessonCount}
+      )`,
+    })
+    .from(progress)
+    .groupBy(progress.courseId)
     .all()
+    .map((course) => ({
+      ...course,
+      completionRate:
+        course.lessonCount && course.enrollmentCount
+          ? course.completedLearnerCount / course.enrollmentCount
+          : null,
+    }))
     .sort(
       (a, b) =>
         b.enrollmentCount - a.enrollmentCount || a.title.localeCompare(b.title)
