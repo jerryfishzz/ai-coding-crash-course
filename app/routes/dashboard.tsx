@@ -166,7 +166,10 @@ const courseMetrics = [
     value: ({ lessonCount, completionRate }: CourseSummary) => {
       if (lessonCount === 0) return "No lessons yet";
       if (completionRate === null) return "No learners enrolled";
-      return `${Math.round(completionRate * 100)}%`;
+      const percent = Math.round(completionRate * 100);
+      if (percent === 0 && completionRate > 0) return "<1%";
+      if (percent === 100 && completionRate < 1) return ">99%";
+      return `${percent}%`;
     },
   },
 ];

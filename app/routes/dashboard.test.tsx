@@ -91,7 +91,7 @@ function addCourse(
     .get();
 }
 
-function addLesson(courseId: number, modulePosition = 1) {
+function addModuleWithLesson(courseId: number, modulePosition = 1) {
   const module = testDb
     .insert(modules)
     .values({ courseId, title: "Module", position: modulePosition })
@@ -107,8 +107,8 @@ function addLesson(courseId: number, modulePosition = 1) {
 it("counts each learner who completed every current lesson once", async () => {
   const { instructor, user, course } = base;
   const graduate = addUser("Graduate", UserRole.Student);
-  const first = addLesson(course.id);
-  const second = addLesson(course.id, 2);
+  const first = addModuleWithLesson(course.id);
+  const second = addModuleWithLesson(course.id, 2);
   testDb
     .insert(enrollments)
     .values([
@@ -142,7 +142,7 @@ it("counts each learner who completed every current lesson once", async () => {
 it("updates the displayed completion figures as the curriculum and cohort change", async () => {
   const { instructor, user, course } = base;
   const peer = addUser("Peer", UserRole.Student);
-  const first = addLesson(course.id);
+  const first = addModuleWithLesson(course.id);
   testDb
     .insert(enrollments)
     .values([
@@ -161,23 +161,20 @@ it("updates the displayed completion figures as the curriculum and cohort change
       .map((cell) => cell.textContent);
   }
 
-  expect(await figures()).toEqual([
+  const oneOfTwoComplete = [
     "Current enrollments 2",
     "Completed all lessons 1",
     "Completion rate 50%",
-  ]);
-  const next = addLesson(course.id, 2);
+  ];
+  expect(await figures()).toEqual(oneOfTwoComplete);
+  const next = addModuleWithLesson(course.id, 2);
   expect(await figures()).toEqual([
     "Current enrollments 2",
     "Completed all lessons 0",
     "Completion rate 0%",
   ]);
   markLessonComplete(user.id, next.id);
-  expect(await figures()).toEqual([
-    "Current enrollments 2",
-    "Completed all lessons 1",
-    "Completion rate 50%",
-  ]);
+  expect(await figures()).toEqual(oneOfTwoComplete);
   unenrollUser(user.id, course.id);
   expect(await figures()).toEqual([
     "Current enrollments 1",
@@ -186,11 +183,34 @@ it("updates the displayed completion figures as the curriculum and cohort change
   ]);
 });
 
+it("reserves 0% and 100% for courses with no completions or all learners complete", async () => {
+  const { instructor, course } = base;
+  const nearlyFinished = addCourse("Writing", instructor.id);
+  const first = addModuleWithLesson(course.id);
+  const second = addModuleWithLesson(nearlyFinished.id);
+  for (let index = 0; index < 201; index++) {
+    const { id: userId } = addUser(`Learner${index}`, UserRole.Student);
+    testDb
+      .insert(enrollments)
+      .values([
+        { userId, courseId: course.id },
+        { userId, courseId: nearlyFinished.id },
+      ])
+      .run();
+    markLessonComplete(userId, index === 0 ? first.id : second.id);
+  }
+
+  const page = renderDashboard(await loadDashboard(instructor.id));
+  const rows = page.querySelectorAll("tbody tr");
+  expect(rows[0].textContent).toContain("Completion rate <1%");
+  expect(rows[1].textContent).toContain("Completion rate >99%");
+});
+
 it("explains unavailable rates, checking for lessons before enrollments", async () => {
   const { instructor, course, user } = base;
   const empty = addCourse("Empty", instructor.id);
   const unstarted = addCourse("Unstarted", instructor.id);
-  addLesson(unstarted.id);
+  addModuleWithLesson(unstarted.id);
   testDb
     .insert(enrollments)
     .values({ userId: user.id, courseId: course.id })
@@ -235,7 +255,7 @@ it("shows each instructor only their published courses, even when learning from 
       .insert(enrollments)
       .values({ userId: learner.id, courseId: id })
       .run();
-    const lesson = addLesson(id);
+    const lesson = addModuleWithLesson(id);
     if (id !== course.id) markLessonComplete(learner.id, lesson.id);
   }
   testDb
@@ -321,9 +341,9 @@ it("switches from most enrollments to lowest completion rate with unavailable ra
   const design = addCourse("Design", instructor.id);
   const noLessons = addCourse("Visual design", instructor.id);
   const noLearners = addCourse("Basics", instructor.id);
-  addLesson(art.id);
-  addLesson(writing.id);
-  addLesson(noLearners.id);
+  addModuleWithLesson(art.id);
+  addModuleWithLesson(writing.id);
+  addModuleWithLesson(noLearners.id);
   testDb
     .insert(enrollments)
     .values([
@@ -336,8 +356,8 @@ it("switches from most enrollments to lowest completion rate with unavailable ra
       { courseId: noLessons.id, userId: peer.id },
     ])
     .run();
-  markLessonComplete(user.id, addLesson(course.id).id);
-  markLessonComplete(user.id, addLesson(design.id).id);
+  markLessonComplete(user.id, addModuleWithLesson(course.id).id);
+  markLessonComplete(user.id, addModuleWithLesson(design.id).id);
 
   const dashboard = await loadDashboard(instructor.id);
   const container = document.createElement("div");
@@ -462,16 +482,7 @@ it("shows enrollment counts and roster links before an empty My learning section
 it("links to My Courses and keeps learning actions reachable without published courses", async () => {
   const { instructor, course } = base;
   const viewer = addUser("Alex", UserRole.Instructor);
-  const module = testDb
-    .insert(modules)
-    .values({ courseId: course.id, title: "Introduction", position: 1 })
-    .returning()
-    .get();
-  const lesson = testDb
-    .insert(lessons)
-    .values({ moduleId: module.id, title: "First lesson", position: 1 })
-    .returning()
-    .get();
+  const lesson = addModuleWithLesson(course.id);
   const completed = addCourse("Drawing", instructor.id);
   const noLessons = addCourse("Photography", instructor.id);
   testDb

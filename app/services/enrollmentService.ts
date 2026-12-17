@@ -45,57 +45,73 @@ export function getEnrollmentCountForCourse(courseId: number) {
 }
 
 export function getPublishedCourseAnalytics(instructorId: number) {
-  // Group by learner first so duplicate enrollments and progress rows cannot
-  // substitute for completing a missing lesson.
+  const published = and(
+    eq(courses.instructorId, instructorId),
+    eq(courses.status, CourseStatus.Published)
+  );
+  const curriculum = db
+    .$with("curriculum")
+    .as(
+      db
+        .select({ courseId: modules.courseId, lessonId: lessons.id })
+        .from(courses)
+        .innerJoin(modules, eq(modules.courseId, courses.id))
+        .innerJoin(lessons, eq(lessons.moduleId, modules.id))
+        .where(published)
+    );
+
+  // Count the curriculum once per course, without pairing every enrollment
+  // with every lesson when a learner has no recorded progress.
+  const totals = db
+    .select({
+      courseId: curriculum.courseId,
+      lessonCount: count().as("lesson_count"),
+    })
+    .from(curriculum)
+    .groupBy(curriculum.courseId)
+    .as("totals");
+
   const progress = db
     .select({
-      courseId: courses.id,
-      title: courses.title,
-      userId: enrollments.userId,
-      lessonCount: countDistinct(lessons.id).as("lesson_count"),
+      courseId: curriculum.courseId,
+      userId: lessonProgress.userId,
       completedLessons: countDistinct(lessonProgress.lessonId).as(
         "completed_lessons"
       ),
     })
-    .from(courses)
-    .leftJoin(enrollments, eq(enrollments.courseId, courses.id))
-    .leftJoin(modules, eq(modules.courseId, courses.id))
-    .leftJoin(lessons, eq(lessons.moduleId, modules.id))
-    .leftJoin(
-      lessonProgress,
-      and(
-        eq(lessonProgress.userId, enrollments.userId),
-        eq(lessonProgress.lessonId, lessons.id),
-        eq(lessonProgress.status, LessonProgressStatus.Completed)
-      )
-    )
-    .where(
-      and(
-        eq(courses.instructorId, instructorId),
-        eq(courses.status, CourseStatus.Published)
-      )
-    )
-    .groupBy(courses.id, enrollments.userId)
+    .from(curriculum)
+    .innerJoin(lessonProgress, eq(lessonProgress.lessonId, curriculum.lessonId))
+    .where(eq(lessonProgress.status, LessonProgressStatus.Completed))
+    .groupBy(curriculum.courseId, lessonProgress.userId)
     .as("learner_progress");
 
   return db
+    .with(curriculum)
     .select({
-      courseId: progress.courseId,
-      title: progress.title,
-      lessonCount: progress.lessonCount,
-      enrollmentCount: count(progress.userId),
-      completedLearnerCount: sql<number>`count(${progress.userId}) filter (
-        where ${progress.lessonCount} > 0
-          and ${progress.completedLessons} = ${progress.lessonCount}
-      )`,
+      courseId: courses.id,
+      title: courses.title,
+      lessonCount: sql<number>`coalesce(${totals.lessonCount}, 0)`,
+      enrollmentCount: countDistinct(enrollments.userId),
+      completedLearnerCount: sql<number>`count(distinct ${enrollments.userId})
+        filter (where ${progress.completedLessons} = ${totals.lessonCount})`,
     })
-    .from(progress)
-    .groupBy(progress.courseId)
+    .from(courses)
+    .leftJoin(enrollments, eq(enrollments.courseId, courses.id))
+    .leftJoin(totals, eq(totals.courseId, courses.id))
+    .leftJoin(
+      progress,
+      and(
+        eq(progress.courseId, courses.id),
+        eq(progress.userId, enrollments.userId)
+      )
+    )
+    .where(published)
+    .groupBy(courses.id)
     .all()
     .map((course) => ({
       ...course,
       completionRate:
-        course.lessonCount && course.enrollmentCount
+        course.lessonCount > 0 && course.enrollmentCount > 0
           ? course.completedLearnerCount / course.enrollmentCount
           : null,
     }))
