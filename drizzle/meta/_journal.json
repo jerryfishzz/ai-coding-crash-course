@@ -64,6 +64,13 @@
       "when": 1794627778457,
       "tag": "0008_narrow_the_renegades",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797566244920,
+      "tag": "0009_simulated_payouts",
+      "breakpoints": true
     }
   ]
 }

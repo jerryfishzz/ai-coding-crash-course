@@ -1,6 +1,6 @@
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { db } from "~/db";
-import { purchases } from "~/db/schema";
+import { courses, purchases, simulatedPayouts } from "~/db/schema";
 import { getOrCreateTeamForUser } from "./teamService";
 import { generateCoupons } from "./couponService";
 
@@ -39,6 +39,29 @@ export function getPurchasesByCourse(courseId: number) {
     .from(purchases)
     .where(eq(purchases.courseId, courseId))
     .all();
+}
+
+export function getSimulatedEarnings(instructorId: number, database = db) {
+  const earned = database
+    .select({
+      cents: sql<number | null>`sum(round(${purchases.pricePaid} * 0.8))`,
+    })
+    .from(purchases)
+    .innerJoin(courses, eq(courses.id, purchases.courseId))
+    .where(eq(courses.instructorId, instructorId))
+    .get();
+
+  const paid = database
+    .select({ cents: sql<number | null>`sum(${simulatedPayouts.amountCents})` })
+    .from(simulatedPayouts)
+    .where(eq(simulatedPayouts.instructorId, instructorId))
+    .get();
+
+  const paidToDateCents = paid?.cents ?? 0;
+  return {
+    awaitingPayoutCents: (earned?.cents ?? 0) - paidToDateCents,
+    paidToDateCents,
+  };
 }
 
 // ─── Team Purchase ───

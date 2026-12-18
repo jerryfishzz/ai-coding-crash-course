@@ -1,10 +1,10 @@
-import Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import path from "path";
 import { fileURLToPath } from "url";
+import { db as applicationDb } from "../app/db";
 import * as schema from "../app/db/schema";
+import { getSimulatedEarnings } from "../app/services/purchaseService";
 import { seedDiscussionActivity } from "./seed-discussions";
 import { seedDiscussionPilot } from "./seed-discussion-pilot";
 import {
@@ -18,12 +18,6 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const migrationsFolder = path.resolve(__dirname, "../drizzle");
-
-const sqlite = new Database("data.db");
-sqlite.pragma("journal_mode = WAL");
-sqlite.pragma("foreign_keys = ON");
-
-const db = drizzle(sqlite, { schema });
 
 // ─── Helpers ───
 
@@ -42,11 +36,11 @@ function slugify(title: string): string {
 
 // ─── Seed Data ───
 
-async function seed() {
+export function seed(db: typeof applicationDb) {
   console.log("Seeding database...");
 
   // Drop and recreate tables for a clean seed
-  sqlite.exec(`
+  db.$client.exec(`
     DROP TABLE IF EXISTS test_table;
     DROP TABLE IF EXISTS discussion_notifications;
     DROP TABLE IF EXISTS discussion_reports;
@@ -64,6 +58,7 @@ async function seed() {
     DROP TABLE IF EXISTS coupons;
     DROP TABLE IF EXISTS team_members;
     DROP TABLE IF EXISTS teams;
+    DROP TABLE IF EXISTS simulated_payouts;
     DROP TABLE IF EXISTS purchases;
     DROP TABLE IF EXISTS enrollments;
     DROP TABLE IF EXISTS lessons;
@@ -1769,6 +1764,22 @@ You've completed the Building REST APIs course. You now have the skills to build
     `Created 1 team with Bossy McBossface as admin, 1 team purchase, and ${seededCoupons.length} coupons (2 redeemed, 3 available).`
   );
 
+  // Pay out half of each instructor's share after all checkouts, including teams.
+  const paidAt = daysAgo(7);
+  const payouts = [instructor1, instructor2]
+    .map(({ id: instructorId }) => {
+      const { awaitingPayoutCents } = getSimulatedEarnings(instructorId, db);
+      return {
+        instructorId,
+        amountCents: Math.floor(awaitingPayoutCents / 2),
+        paidAt,
+      };
+    })
+    .filter(({ amountCents }) => amountCents > 0);
+  if (payouts.length > 0) {
+    db.insert(schema.simulatedPayouts).values(payouts).run();
+  }
+
   console.log("\n✓ Seed complete!");
   console.log("  Test table: 1 row");
   console.log("  Users: 9 (1 admin, 2 instructors, 6 students)");
@@ -1780,7 +1791,10 @@ You've completed the Building REST APIs course. You now have the skills to build
   console.log("  Enrollments: 8");
   console.log("  Course ratings: 3 (course 2 has no ratings yet)");
   console.log("  Purchases: 6 (5 individual + 1 team)");
+  console.log(`  Simulated payouts: ${payouts.length}`);
   console.log("  Teams: 1 (with 5 coupons)");
 }
 
-seed().catch(console.error);
+if (process.argv[1] === __filename) {
+  seed(applicationDb);
+}

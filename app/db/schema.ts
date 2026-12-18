@@ -237,6 +237,19 @@ export const purchases = sqliteTable("purchases", {
     .$defaultFn(() => new Date().toISOString()),
 });
 
+export const simulatedPayouts = sqliteTable(
+  "simulated_payouts",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    instructorId: integer("instructor_id")
+      .notNull()
+      .references(() => users.id),
+    amountCents: integer("amount_cents").notNull(),
+    paidAt: text("paid_at").notNull(),
+  },
+  (table) => [index("simulated_payouts_instructor_idx").on(table.instructorId)]
+);
+
 export const teams = sqliteTable("teams", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   createdAt: text("created_at")

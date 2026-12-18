@@ -7,6 +7,7 @@ import {
   getUserEnrolledCourses,
 } from "~/services/enrollmentService";
 import { getUserById } from "~/services/userService";
+import { getSimulatedEarnings } from "~/services/purchaseService";
 import {
   calculateProgress,
   getCompletedLessonCount,
@@ -29,6 +30,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock3,
   GraduationCap,
   PlayCircle,
 } from "lucide-react";
@@ -88,7 +90,10 @@ export async function loader({ request }: Route.LoaderArgs) {
     inProgressCourses,
     completedCourses,
     ...(user?.role === UserRole.Instructor
-      ? { courseAnalytics: getPublishedCourseAnalytics(user.id) }
+      ? {
+          courseAnalytics: getPublishedCourseAnalytics(user.id),
+          simulatedEarnings: getSimulatedEarnings(user.id),
+        }
       : {}),
   };
 }
@@ -299,18 +304,67 @@ function LessonProgress({ course }: { course: CourseSummary }) {
   );
 }
 
-function CourseAnalytics({ courses }: { courses: CourseSummary[] }) {
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+});
+
+function SimulatedEarnings({
+  awaitingPayoutCents,
+  paidToDateCents,
+}: ReturnType<typeof getSimulatedEarnings>) {
+  const balances = [
+    { label: "Awaiting payout", cents: awaitingPayoutCents, icon: Clock3 },
+    { label: "Paid to date", cents: paidToDateCents, icon: CheckCircle2 },
+  ];
+
+  return (
+    <>
+      <h3 id="earnings-heading" className="mb-3 text-lg font-semibold">
+        Simulated earnings
+      </h3>
+      <dl
+        aria-labelledby="earnings-heading"
+        className="mb-6 grid gap-3 @lg:grid-cols-2"
+      >
+        {balances.map(({ label, cents, icon: Icon }) => (
+          <Card key={label} className="gap-1 p-4 @lg:px-5">
+            <dt className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+              <Icon className="size-4" aria-hidden="true" />
+              {label}
+            </dt>
+            <dd className="text-2xl font-semibold tabular-nums wrap-anywhere">
+              {dollars.format(cents / 100)}
+            </dd>
+          </Card>
+        ))}
+      </dl>
+    </>
+  );
+}
+
+function CourseAnalytics({
+  courses,
+  earnings,
+}: {
+  courses: CourseSummary[];
+  earnings: ReturnType<typeof getSimulatedEarnings>;
+}) {
   const [sortBy, setSortBy] = useState("enrollments");
   const sortedCourses =
     sortBy === "completion" ? [...courses].sort(byCompletionRate) : courses;
 
   return (
     <section className="@container mb-10" aria-labelledby="analytics-heading">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h2 id="analytics-heading" className="text-xl font-semibold">
-          Course analytics
-        </h2>
-        {courses.length > 0 && (
+      <h2 id="analytics-heading" className="mb-4 text-xl font-semibold">
+        Course analytics
+      </h2>
+      <SimulatedEarnings {...earnings} />
+      {courses.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+          <h3 id="published-heading" className="text-lg font-semibold">
+            Published courses
+          </h3>
           <label className="flex flex-wrap items-center gap-2 text-sm">
             Sort by
             <select
@@ -322,8 +376,8 @@ function CourseAnalytics({ courses }: { courses: CourseSummary[] }) {
               <option value="completion">Lowest completion rate</option>
             </select>
           </label>
-        )}
-      </div>
+        </div>
+      )}
       {courses.length === 0 ? (
         <EmptySection
           message="No published courses yet"
@@ -334,7 +388,7 @@ function CourseAnalytics({ courses }: { courses: CourseSummary[] }) {
         <div className="overflow-hidden rounded-xl border bg-card shadow-sm">
           <table
             className="block w-full text-left text-sm @2xl:table"
-            aria-labelledby="analytics-heading"
+            aria-labelledby="published-heading"
           >
             <thead className="hidden border-b bg-muted/50 text-muted-foreground @2xl:table-header-group">
               <tr>
@@ -368,7 +422,12 @@ function CourseAnalytics({ courses }: { courses: CourseSummary[] }) {
 export default function Dashboard({
   loaderData,
 }: Pick<Route.ComponentProps, "loaderData">) {
-  const { inProgressCourses, completedCourses, courseAnalytics } = loaderData;
+  const {
+    inProgressCourses,
+    completedCourses,
+    courseAnalytics,
+    simulatedEarnings,
+  } = loaderData;
   const learningCourses =
     inProgressCourses.length > 0 || completedCourses.length > 0 ? (
       <LearningCourses loaderData={loaderData} />
@@ -408,9 +467,12 @@ export default function Dashboard({
         )}
       </header>
 
-      {courseAnalytics ? (
+      {courseAnalytics && simulatedEarnings ? (
         <>
-          <CourseAnalytics courses={courseAnalytics} />
+          <CourseAnalytics
+            courses={courseAnalytics}
+            earnings={simulatedEarnings}
+          />
           <section id="my-learning" className="scroll-mt-6" tabIndex={-1}>
             <h2 className="mb-4 text-xl font-semibold">My learning</h2>
             {learningCourses ?? (

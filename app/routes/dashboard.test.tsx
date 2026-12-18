@@ -22,16 +22,20 @@ import {
   LessonProgressStatus,
   lessons,
   modules,
+  simulatedPayouts,
   UserRole,
   users,
 } from "~/db/schema";
 import { setCurrentUserId } from "~/lib/session";
+import { redeemCoupon } from "~/services/couponService";
 import { unenrollUser } from "~/services/enrollmentService";
+import { createPurchase, createTeamPurchase } from "~/services/purchaseService";
 import {
   markLessonComplete,
   markLessonInProgress,
 } from "~/services/progressService";
 import { createTestDb, seedBaseData } from "~/test/setup";
+import { seed } from "../../scripts/seed";
 import Dashboard, { loader } from "./dashboard";
 
 let testDb: ReturnType<typeof createTestDb>;
@@ -148,6 +152,139 @@ function addModuleWithLesson(
     .returning()
     .get();
 }
+
+it("rounds the instructor's 80% share of each discounted checkout before adding them", async () => {
+  const { instructor, course, user } = base;
+  const peer = addUser("Peer", UserRole.Student);
+  testDb
+    .update(courses)
+    .set({ price: 5004 })
+    .where(eq(courses.id, course.id))
+    .run();
+  createPurchase(user.id, course.id, 2502, "IN");
+  createPurchase(peer.id, course.id, 2502, "IN");
+
+  // Two $20.02 shares. Rounding once on the combined sales would give $40.03.
+  expect((await loadDashboard(instructor.id)).simulatedEarnings).toEqual({
+    awaitingPayoutCents: 4004,
+    paidToDateCents: 0,
+  });
+});
+
+it("subtracts each instructor's own completed payouts and adds new sales to their unpaid balance", async () => {
+  const { instructor, course, user } = base;
+  const other = addUser("Morgan", UserRole.Instructor);
+  const design = addCourse("Design", other.id);
+  createPurchase(user.id, course.id, 2000, "US");
+  createPurchase(instructor.id, design.id, 5000, "US");
+  testDb
+    .insert(simulatedPayouts)
+    .values([
+      { instructorId: instructor.id, amountCents: 300, paidAt: "2026-10-01" },
+      { instructorId: instructor.id, amountCents: 500, paidAt: "2026-11-01" },
+      { instructorId: other.id, amountCents: 1200, paidAt: "2026-11-01" },
+    ])
+    .run();
+
+  expect((await loadDashboard(instructor.id)).simulatedEarnings).toEqual({
+    awaitingPayoutCents: 800,
+    paidToDateCents: 800,
+  });
+  const peer = addUser("Peer", UserRole.Student);
+  createPurchase(peer.id, course.id, 2000, "US");
+  expect((await loadDashboard(instructor.id)).simulatedEarnings).toEqual({
+    awaitingPayoutCents: 2400,
+    paidToDateCents: 800,
+  });
+  expect((await loadDashboard(other.id)).simulatedEarnings).toEqual({
+    awaitingPayoutCents: 2800,
+    paidToDateCents: 1200,
+  });
+});
+
+function earningsCards(page: DocumentFragment) {
+  return [...page.querySelectorAll("dt")].map((label) => [
+    label.textContent,
+    label.nextElementSibling?.textContent,
+  ]);
+}
+
+it("shows the full team order once above the course comparison, even after a seat is redeemed", async () => {
+  const { instructor, course, user } = base;
+  const buyer = addUser("Buyer", UserRole.Student);
+  const { coupons } = createTeamPurchase(buyer.id, course.id, 7506, "IN", 3);
+
+  const before = await loadDashboard(instructor.id);
+  const page = renderDashboard(before);
+  expect(page.textContent).toMatch(/Simulated earnings.*Test Course/);
+  const balances = [
+    ["Awaiting payout", "$60.05"],
+    ["Paid to date", "$0.00"],
+  ];
+  expect(earningsCards(page)).toEqual(balances);
+  expect(before.courseAnalytics?.[0].enrollmentCount).toBe(0);
+
+  expect(redeemCoupon(coupons[0].code, user.id, "IN").ok).toBe(true);
+  const after = await loadDashboard(instructor.id);
+  expect(after.courseAnalytics?.[0].enrollmentCount).toBe(1);
+  expect(earningsCards(renderDashboard(after))).toEqual(balances);
+});
+
+it("keeps earnings alongside the empty comparison after archiving the only course", async () => {
+  const { instructor, course, user } = base;
+  createPurchase(user.id, course.id, 4999, "US");
+  testDb
+    .insert(simulatedPayouts)
+    .values({
+      instructorId: instructor.id,
+      amountCents: 1000,
+      paidAt: "2026-11-01",
+    })
+    .run();
+  testDb
+    .update(courses)
+    .set({ status: CourseStatus.Archived })
+    .where(eq(courses.id, course.id))
+    .run();
+
+  const page = renderDashboard(await loadDashboard(instructor.id));
+  expect(page.textContent).toMatch(
+    /Simulated earnings.*No published courses yet/
+  );
+  expect(earningsCards(page)).toEqual([
+    ["Awaiting payout", "$29.99"],
+    ["Paid to date", "$10.00"],
+  ]);
+});
+
+it("seeds repeatable earnings with money both paid and awaiting payout", async () => {
+  async function seededBalances() {
+    seed(testDb);
+    const instructors = testDb
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.role, UserRole.Instructor))
+      .orderBy(users.email)
+      .all();
+    return Promise.all(
+      instructors.map(async ({ id }) => {
+        const { simulatedEarnings } = await loadDashboard(id);
+        assert(simulatedEarnings);
+        expect(simulatedEarnings.awaitingPayoutCents).toBeGreaterThanOrEqual(0);
+        return simulatedEarnings;
+      })
+    );
+  }
+
+  const balances = await seededBalances();
+  expect(
+    balances.some(
+      ({ paidToDateCents, awaitingPayoutCents }) =>
+        paidToDateCents > 0 && awaitingPayoutCents > 0
+    )
+  ).toBe(true);
+  expect(await seededBalances()).toEqual(balances);
+});
 
 it("counts each learner who completed every current lesson once", async () => {
   const { instructor, user, course } = base;
@@ -629,6 +766,7 @@ it.each([UserRole.Student, UserRole.Admin])(
     expect(page.querySelector("h2")?.textContent).toBe("In Progress");
     expect(page.textContent).toContain("Test Course");
     expect(page.textContent).not.toContain("Course analytics");
+    expect(page.textContent).not.toContain("Simulated earnings");
     expect(page.textContent).not.toContain("My learning");
   }
 );
@@ -682,6 +820,10 @@ it("links to My Courses and keeps learning actions reachable without published c
     .run();
 
   const page = renderDashboard(await loadDashboard(viewer.id));
+  expect(earningsCards(page)).toEqual([
+    ["Awaiting payout", "$0.00"],
+    ["Paid to date", "$0.00"],
+  ]);
   expect(page.textContent).toContain("No published courses yet");
   expect(page.querySelector('a[href="/instructor"]')?.textContent).toBe(
     "My Courses"
