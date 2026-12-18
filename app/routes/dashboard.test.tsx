@@ -95,6 +95,16 @@ async function mountDashboard(userId: number) {
   return container;
 }
 
+function lessonProgressButton(page: HTMLElement, courseTitle: string) {
+  const button = [...page.querySelectorAll("button")].find(
+    (button) =>
+      button.getAttribute("aria-label") ===
+      `View lesson progress for ${courseTitle}`
+  );
+  assert(button, `Missing lesson progress button for ${courseTitle}`);
+  return button;
+}
+
 function addUser(name: string, role: UserRole) {
   return testDb
     .insert(users)
@@ -429,10 +439,7 @@ it("expands and collapses one course's lesson progress using reached learners as
   markLessonInProgress(peer.id, lesson.id);
 
   const page = await mountDashboard(instructor.id);
-  const toggle = page.querySelector<HTMLButtonElement>(
-    'button[aria-label="View lesson progress for Test Course"]'
-  );
-  assert(toggle);
+  const toggle = lessonProgressButton(page, course.title);
   expect(toggle.textContent).toContain("View lesson progress");
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(page.textContent).not.toContain("Getting started");
@@ -463,10 +470,8 @@ it("distinguishes zero reach from full completion in the expanded curriculum", a
   markLessonComplete(user.id, first.id);
 
   const page = await mountDashboard(instructor.id);
-  const toggle = page.querySelector("button");
-  assert(toggle);
-  await act(() => toggle.click());
-  const [welcome, project] = page.querySelectorAll("li");
+  await act(() => lessonProgressButton(page, course.title).click());
+  const [welcome, project] = page.querySelectorAll("ol[aria-label] li");
   expect(welcome.textContent).toContain("Welcome");
   expect(welcome.textContent).toContain("Reached 1");
   expect(welcome.textContent).toContain("Completed 1");
@@ -481,8 +486,7 @@ it("distinguishes zero reach from full completion in the expanded curriculum", a
 
 it("explains an empty curriculum when expanding a course without lessons", async () => {
   const page = await mountDashboard(base.instructor.id);
-  const toggle = page.querySelector("button");
-  assert(toggle);
+  const toggle = lessonProgressButton(page, base.course.title);
   await act(() => toggle.click());
   expect(toggle.closest("tr")?.nextElementSibling?.textContent).toBe(
     "No lessons yet"
@@ -559,60 +563,43 @@ it("switches from most enrollments to lowest completion rate with unavailable ra
   markLessonComplete(user.id, addModuleWithLesson(course.id).id);
   markLessonComplete(user.id, addModuleWithLesson(design.id).id);
 
-  const dashboard = await loadDashboard(instructor.id);
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  try {
-    await act(() =>
-      root.render(
-        <MemoryRouter>
-          <Dashboard loaderData={dashboard} />
-        </MemoryRouter>
-      )
-    );
-    const sort = container.querySelector("select");
-    assert(sort);
-    const titles = () =>
-      [...container.querySelectorAll("tbody th")].map(
-        (cell) => cell.textContent
-      );
-    const byEnrollment = [
-      "Test Course",
-      "Writing",
-      "Art",
-      "Design",
-      "Visual design",
-      "Basics",
-    ];
-    expect(titles()).toEqual(byEnrollment);
-    expect(sort.selectedOptions[0].textContent).toBe("Most enrollments");
+  const container = await mountDashboard(instructor.id);
+  const sort = container.querySelector("select");
+  assert(sort);
+  const titles = () =>
+    [...container.querySelectorAll("tbody th")].map((cell) => cell.textContent);
+  const byEnrollment = [
+    "Test Course",
+    "Writing",
+    "Art",
+    "Design",
+    "Visual design",
+    "Basics",
+  ];
+  expect(titles()).toEqual(byEnrollment);
+  expect(sort.selectedOptions[0].textContent).toBe("Most enrollments");
 
-    const selectOrder = async (label: string) => {
-      const option = [...sort.options].find(
-        (option) => option.textContent === label
-      );
-      assert(option);
-      await act(() => {
-        sort.value = option.value;
-        sort.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-    };
-    await selectOrder("Lowest completion rate");
-    expect(titles()).toEqual([
-      "Art",
-      "Writing",
-      "Test Course",
-      "Design",
-      "Basics",
-      "Visual design",
-    ]);
-    await selectOrder("Most enrollments");
-    expect(titles()).toEqual(byEnrollment);
-  } finally {
-    await act(() => root.unmount());
-    vi.unstubAllGlobals();
-  }
+  const selectOrder = async (label: string) => {
+    const option = [...sort.options].find(
+      (option) => option.textContent === label
+    );
+    assert(option);
+    await act(() => {
+      sort.value = option.value;
+      sort.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+  await selectOrder("Lowest completion rate");
+  expect(titles()).toEqual([
+    "Art",
+    "Writing",
+    "Test Course",
+    "Design",
+    "Basics",
+    "Visual design",
+  ]);
+  await selectOrder("Most enrollments");
+  expect(titles()).toEqual(byEnrollment);
 });
 
 it("keeps the sign-in prompt for signed-out visitors", async () => {
