@@ -1,10 +1,19 @@
 // @vitest-environment jsdom
+import { eq } from "drizzle-orm";
 import { JSDOM } from "jsdom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, RouterContextProvider } from "react-router";
-import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  assert,
+  beforeEach,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   courses,
   CourseStatus,
@@ -18,7 +27,10 @@ import {
 } from "~/db/schema";
 import { setCurrentUserId } from "~/lib/session";
 import { unenrollUser } from "~/services/enrollmentService";
-import { markLessonComplete } from "~/services/progressService";
+import {
+  markLessonComplete,
+  markLessonInProgress,
+} from "~/services/progressService";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import Dashboard, { loader } from "./dashboard";
 
@@ -64,6 +76,25 @@ function renderDashboard(loaderData: Awaited<ReturnType<typeof loader>>) {
   );
 }
 
+async function mountDashboard(userId: number) {
+  const dashboard = await loadDashboard(userId);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    vi.unstubAllGlobals();
+  });
+  await act(() =>
+    root.render(
+      <MemoryRouter>
+        <Dashboard loaderData={dashboard} />
+      </MemoryRouter>
+    )
+  );
+  return container;
+}
+
 function addUser(name: string, role: UserRole) {
   return testDb
     .insert(users)
@@ -91,7 +122,11 @@ function addCourse(
     .get();
 }
 
-function addModuleWithLesson(courseId: number, modulePosition = 1) {
+function addModuleWithLesson(
+  courseId: number,
+  modulePosition = 1,
+  title = "Lesson"
+) {
   const module = testDb
     .insert(modules)
     .values({ courseId, title: "Module", position: modulePosition })
@@ -99,7 +134,7 @@ function addModuleWithLesson(courseId: number, modulePosition = 1) {
     .get();
   return testDb
     .insert(lessons)
-    .values({ moduleId: module.id, title: "Lesson", position: 1 })
+    .values({ moduleId: module.id, title, position: 1 })
     .returning()
     .get();
 }
@@ -250,12 +285,12 @@ it("shows each instructor only their published courses, even when learning from 
   const draft = addCourse("Draft", instructor.id, CourseStatus.Draft);
   const archived = addCourse("Archived", instructor.id, CourseStatus.Archived);
   const learner = base.user;
-  for (const { id } of [course, draft, archived, otherCourse]) {
+  for (const { id, title } of [course, draft, archived, otherCourse]) {
     testDb
       .insert(enrollments)
       .values({ userId: learner.id, courseId: id })
       .run();
-    const lesson = addModuleWithLesson(id);
+    const lesson = addModuleWithLesson(id, 1, `${title} introduction`);
     if (id !== course.id) markLessonComplete(learner.id, lesson.id);
   }
   testDb
@@ -272,6 +307,14 @@ it("shows each instructor only their published courses, even when learning from 
       lessonCount: 1,
       completedLearnerCount: 0,
       completionRate: 0,
+      lessons: [
+        {
+          lessonId: expect.any(Number),
+          title: "Test Course introduction",
+          reached: 0,
+          completed: 0,
+        },
+      ],
     },
   ]);
   expect(dashboard.inProgressCourses).toMatchObject([
@@ -285,8 +328,165 @@ it("shows each instructor only their published courses, even when learning from 
       lessonCount: 1,
       completedLearnerCount: 1,
       completionRate: 0.5,
+      lessons: [
+        {
+          lessonId: expect.any(Number),
+          title: "Design introduction",
+          reached: 1,
+          completed: 1,
+        },
+      ],
     },
   ]);
+});
+
+it("counts each current learner once per lesson, excluding those who have not started or have unenrolled", async () => {
+  const { instructor, course, user } = base;
+  const otherCourse = addCourse("Art", instructor.id);
+  const graduate = addUser("Graduate", UserRole.Student);
+  const newcomer = addUser("Newcomer", UserRole.Student);
+  const lesson = addModuleWithLesson(course.id);
+  testDb
+    .insert(enrollments)
+    .values([
+      { courseId: course.id, userId: user.id },
+      { courseId: course.id, userId: graduate.id },
+      { courseId: course.id, userId: graduate.id },
+      { courseId: course.id, userId: newcomer.id },
+      { courseId: otherCourse.id, userId: graduate.id },
+    ])
+    .run();
+  const { NotStarted, InProgress, Completed } = LessonProgressStatus;
+  testDb
+    .insert(lessonProgress)
+    .values([
+      { lessonId: lesson.id, userId: user.id, status: InProgress },
+      { lessonId: lesson.id, userId: user.id, status: InProgress },
+      { lessonId: lesson.id, userId: graduate.id, status: InProgress },
+      { lessonId: lesson.id, userId: graduate.id, status: Completed },
+      { lessonId: lesson.id, userId: graduate.id, status: Completed },
+      { lessonId: lesson.id, userId: newcomer.id, status: NotStarted },
+    ])
+    .run();
+
+  async function progress() {
+    const { courseAnalytics } = await loadDashboard(instructor.id);
+    return courseAnalytics?.find((c) => c.courseId === course.id)?.lessons;
+  }
+
+  expect(await progress()).toMatchObject([{ reached: 2, completed: 1 }]);
+  unenrollUser(graduate.id, course.id);
+  expect(await progress()).toMatchObject([{ reached: 1, completed: 0 }]);
+  unenrollUser(user.id, course.id);
+  expect(await progress()).toMatchObject([{ reached: 0, completed: 0 }]);
+});
+
+it("lists every lesson in current module and lesson order even without enrollments", async () => {
+  const { instructor, course } = base;
+  const last = addModuleWithLesson(course.id, 2, "Publish");
+  const first = addModuleWithLesson(course.id, 1, "Outline");
+  testDb
+    .insert(lessons)
+    .values({ moduleId: first.moduleId, title: "Draft", position: 2 })
+    .run();
+
+  async function titles() {
+    const { courseAnalytics } = await loadDashboard(instructor.id);
+    return courseAnalytics?.[0].lessons.map((lesson) => lesson.title);
+  }
+
+  expect(await titles()).toEqual(["Outline", "Draft", "Publish"]);
+  testDb
+    .update(modules)
+    .set({ position: 0 })
+    .where(eq(modules.id, last.moduleId))
+    .run();
+  testDb
+    .update(lessons)
+    .set({ position: 3 })
+    .where(eq(lessons.id, first.id))
+    .run();
+  expect(await titles()).toEqual(["Publish", "Draft", "Outline"]);
+});
+
+it("expands and collapses one course's lesson progress using reached learners as the denominator", async () => {
+  const { instructor, course, user } = base;
+  const peer = addUser("Peer", UserRole.Student);
+  const newcomer = addUser("Newcomer", UserRole.Student);
+  const other = addCourse("Design", instructor.id);
+  addModuleWithLesson(other.id, 1, "Typography");
+  const lesson = addModuleWithLesson(course.id, 1, "Getting started");
+  testDb
+    .insert(enrollments)
+    .values(
+      [user, peer, newcomer].map(({ id }) => ({
+        courseId: course.id,
+        userId: id,
+      }))
+    )
+    .run();
+  markLessonComplete(user.id, lesson.id);
+  markLessonInProgress(peer.id, lesson.id);
+
+  const page = await mountDashboard(instructor.id);
+  const toggle = page.querySelector<HTMLButtonElement>(
+    'button[aria-label="View lesson progress for Test Course"]'
+  );
+  assert(toggle);
+  expect(toggle.textContent).toContain("View lesson progress");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(page.textContent).not.toContain("Getting started");
+
+  await act(() => toggle.click());
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  const details = toggle.closest("tr")?.nextElementSibling;
+  assert(details);
+  expect(details.textContent).toContain("Getting started");
+  expect(details.textContent).toContain("Reached 2");
+  expect(details.textContent).toContain("Completed 1");
+  expect(details.textContent).toContain("Still in progress 1 of 2 (50%)");
+  expect(page.textContent).not.toContain("Typography");
+
+  await act(() => toggle.click());
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(page.textContent).not.toContain("Getting started");
+});
+
+it("distinguishes zero reach from full completion in the expanded curriculum", async () => {
+  const { instructor, course, user } = base;
+  addModuleWithLesson(course.id, 2, "Final project");
+  const first = addModuleWithLesson(course.id, 1, "Welcome");
+  testDb
+    .insert(enrollments)
+    .values({ courseId: course.id, userId: user.id })
+    .run();
+  markLessonComplete(user.id, first.id);
+
+  const page = await mountDashboard(instructor.id);
+  const toggle = page.querySelector("button");
+  assert(toggle);
+  await act(() => toggle.click());
+  const [welcome, project] = page.querySelectorAll("li");
+  expect(welcome.textContent).toContain("Welcome");
+  expect(welcome.textContent).toContain("Reached 1");
+  expect(welcome.textContent).toContain("Completed 1");
+  expect(welcome.textContent).toContain("0 of 1 (0% still in progress)");
+  expect(project.textContent).toContain("Final project");
+  expect(project.textContent).toContain("Reached 0");
+  expect(project.textContent).toContain("Completed 0");
+  expect(project.textContent).toContain("Still in progress 0");
+  expect(project.textContent).toContain("No learners reached this lesson");
+  expect(project.textContent).not.toContain("%");
+});
+
+it("explains an empty curriculum when expanding a course without lessons", async () => {
+  const page = await mountDashboard(base.instructor.id);
+  const toggle = page.querySelector("button");
+  assert(toggle);
+  await act(() => toggle.click());
+  expect(toggle.closest("tr")?.nextElementSibling?.textContent).toBe(
+    "No lessons yet"
+  );
 });
 
 it("counts distinct current learners per course, including those who completed it", async () => {

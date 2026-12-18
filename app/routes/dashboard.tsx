@@ -27,6 +27,7 @@ import {
   ArrowDown,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   GraduationCap,
   PlayCircle,
@@ -152,6 +153,13 @@ function EmptySection({
 
 type CourseSummary = ReturnType<typeof getPublishedCourseAnalytics>[number];
 
+function formatRate(rate: number) {
+  const percent = Math.round(rate * 100);
+  if (percent === 0 && rate > 0) return "<1%";
+  if (percent === 100 && rate < 1) return ">99%";
+  return `${percent}%`;
+}
+
 const courseMetrics = [
   {
     label: "Current enrollments",
@@ -166,10 +174,7 @@ const courseMetrics = [
     value: ({ lessonCount, completionRate }: CourseSummary) => {
       if (lessonCount === 0) return "No lessons yet";
       if (completionRate === null) return "No learners enrolled";
-      const percent = Math.round(completionRate * 100);
-      if (percent === 0 && completionRate > 0) return "<1%";
-      if (percent === 100 && completionRate < 1) return ">99%";
-      return `${percent}%`;
+      return formatRate(completionRate);
     },
   },
 ];
@@ -178,6 +183,120 @@ function byCompletionRate(a: CourseSummary, b: CourseSummary) {
   if (a.completionRate === b.completionRate)
     return a.title.localeCompare(b.title);
   return (a.completionRate ?? Infinity) - (b.completionRate ?? Infinity);
+}
+
+function CourseAnalyticsRow({ course }: { course: CourseSummary }) {
+  const [expanded, setExpanded] = useState(false);
+  const action = expanded ? "Hide lesson progress" : "View lesson progress";
+  return (
+    <tbody className="block border-b last:border-b-0 @2xl:table-row-group">
+      <tr className="grid gap-2 px-4 pt-4 pb-2 @2xl:table-row">
+        <th
+          scope="row"
+          className="font-medium wrap-anywhere @2xl:px-5 @2xl:py-4"
+        >
+          {course.title}
+        </th>
+        {courseMetrics.map(({ label, value }) => (
+          <td
+            key={label}
+            className="flex justify-between gap-3 text-right tabular-nums @2xl:table-cell @2xl:px-3"
+          >
+            <span className="text-left text-muted-foreground @2xl:hidden">
+              {label}
+            </span>{" "}
+            {value(course)}
+          </td>
+        ))}
+        <td className="@2xl:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 @2xl:justify-end @4xl:flex-nowrap">
+            <Button
+              type="button"
+              variant="link"
+              className="h-10 gap-1 has-[>svg]:px-0 @2xl:h-8"
+              aria-label={`${action} for ${course.title}`}
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
+              {action}
+              <ChevronDown className={expanded ? "rotate-180" : undefined} />
+            </Button>
+            <Link
+              to={`/instructor/${course.courseId}?tab=students`}
+              aria-label={`View students for ${course.title}`}
+              className="inline-flex min-h-10 items-center gap-1 font-medium whitespace-nowrap underline-offset-4 hover:underline @2xl:min-h-8"
+            >
+              View students
+              <ChevronRight className="size-4" />
+            </Link>
+          </div>
+        </td>
+      </tr>
+      {expanded && (
+        <tr className="block bg-muted/40 @2xl:table-row">
+          <td
+            colSpan={courseMetrics.length + 2}
+            className="block px-4 @2xl:table-cell @2xl:px-5"
+          >
+            <LessonProgress course={course} />
+          </td>
+        </tr>
+      )}
+    </tbody>
+  );
+}
+
+function LessonProgress({ course }: { course: CourseSummary }) {
+  if (course.lessons.length === 0) {
+    return <p className="py-3 text-muted-foreground">No lessons yet</p>;
+  }
+
+  return (
+    <ol
+      aria-label={`Lesson progress for ${course.title}`}
+      className="divide-y @2xl:grid @2xl:grid-cols-[1fr_auto_auto_15rem] @2xl:gap-x-4"
+    >
+      {course.lessons.map(({ lessonId, title, reached, completed }) => {
+        const inProgress = reached - completed;
+        return (
+          <li
+            key={lessonId}
+            className="grid grid-cols-2 gap-x-4 gap-y-1 py-3 tabular-nums @2xl:col-span-full @2xl:grid-cols-subgrid @2xl:items-center"
+          >
+            <span className="col-span-2 font-medium wrap-anywhere @2xl:col-span-1">
+              {title}
+            </span>
+            <span>
+              <span className="text-muted-foreground">Reached</span> {reached}
+            </span>
+            <span>
+              <span className="text-muted-foreground">Completed</span>{" "}
+              {completed}
+            </span>
+            <span className="col-span-2 @2xl:col-span-1 @2xl:text-right">
+              {reached > 0 && inProgress === 0 ? (
+                <>0 of {reached} (0% still in progress)</>
+              ) : (
+                <>
+                  <span className="text-muted-foreground">
+                    Still in progress
+                  </span>{" "}
+                  {inProgress}
+                  {reached === 0 ? (
+                    <span className="block text-xs text-muted-foreground">
+                      No learners reached this lesson
+                    </span>
+                  ) : (
+                    ` of ${reached} (${formatRate(inProgress / reached)})`
+                  )}
+                </>
+              )}
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
 }
 
 function CourseAnalytics({ courses }: { courses: CourseSummary[] }) {
@@ -232,46 +351,13 @@ function CourseAnalytics({ courses }: { courses: CourseSummary[] }) {
                   </th>
                 ))}
                 <th scope="col" className="sr-only">
-                  Roster
+                  Course actions
                 </th>
               </tr>
             </thead>
-            <tbody className="block divide-y @2xl:table-row-group">
-              {sortedCourses.map((course) => (
-                <tr
-                  key={course.courseId}
-                  className="grid gap-2 px-4 pt-4 pb-2 @2xl:table-row"
-                >
-                  <th
-                    scope="row"
-                    className="font-medium wrap-anywhere @2xl:px-5 @2xl:py-4"
-                  >
-                    {course.title}
-                  </th>
-                  {courseMetrics.map(({ label, value }) => (
-                    <td
-                      key={label}
-                      className="flex justify-between gap-3 text-right tabular-nums @2xl:table-cell @2xl:px-3"
-                    >
-                      <span className="text-left text-muted-foreground @2xl:hidden">
-                        {label}
-                      </span>{" "}
-                      {value(course)}
-                    </td>
-                  ))}
-                  <td className="text-right @2xl:px-5">
-                    <Link
-                      to={`/instructor/${course.courseId}?tab=students`}
-                      aria-label={`View students for ${course.title}`}
-                      className="inline-flex min-h-10 items-center gap-1 font-medium whitespace-nowrap underline-offset-4 hover:underline"
-                    >
-                      View students
-                      <ChevronRight className="size-4" />
-                    </Link>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
+            {sortedCourses.map((course) => (
+              <CourseAnalyticsRow key={course.courseId} course={course} />
+            ))}
           </table>
         </div>
       )}

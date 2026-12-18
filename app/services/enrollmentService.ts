@@ -1,4 +1,4 @@
-import { eq, and, count, countDistinct, sql } from "drizzle-orm";
+import { eq, and, count, countDistinct, inArray, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   enrollments,
@@ -85,6 +85,50 @@ export function getPublishedCourseAnalytics(instructorId: number) {
     .groupBy(curriculum.courseId, lessonProgress.userId)
     .as("learner_progress");
 
+  const lessonCounts = db
+    .select({
+      courseId: courses.id,
+      lessonId: lessons.id,
+      title: lessons.title,
+      reached: countDistinct(enrollments.userId),
+      completed: sql<number>`count(distinct ${enrollments.userId})
+        filter (where ${lessonProgress.status} = ${LessonProgressStatus.Completed})`,
+    })
+    .from(courses)
+    .innerJoin(modules, eq(modules.courseId, courses.id))
+    .innerJoin(lessons, eq(lessons.moduleId, modules.id))
+    .leftJoin(
+      lessonProgress,
+      and(
+        eq(lessonProgress.lessonId, lessons.id),
+        inArray(lessonProgress.status, [
+          LessonProgressStatus.InProgress,
+          LessonProgressStatus.Completed,
+        ])
+      )
+    )
+    .leftJoin(
+      enrollments,
+      and(
+        eq(enrollments.courseId, courses.id),
+        eq(enrollments.userId, lessonProgress.userId)
+      )
+    )
+    .where(published)
+    .groupBy(lessons.id)
+    .orderBy(modules.position, modules.id, lessons.position, lessons.id)
+    .all();
+
+  const lessonsByCourse = new Map<
+    number,
+    Omit<(typeof lessonCounts)[number], "courseId">[]
+  >();
+  for (const { courseId, ...lesson } of lessonCounts) {
+    const list = lessonsByCourse.get(courseId) ?? [];
+    list.push(lesson);
+    lessonsByCourse.set(courseId, list);
+  }
+
   return db
     .with(curriculum)
     .select({
@@ -110,6 +154,7 @@ export function getPublishedCourseAnalytics(instructorId: number) {
     .all()
     .map((course) => ({
       ...course,
+      lessons: lessonsByCourse.get(course.courseId) ?? [],
       completionRate:
         course.lessonCount > 0 && course.enrollmentCount > 0
           ? course.completedLearnerCount / course.enrollmentCount
